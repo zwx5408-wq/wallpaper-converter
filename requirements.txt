@@ -1,0 +1,7 @@
+# Build-time / development dependencies only.
+# The released Wallpaper转换器.exe already bundles Python, Tcl/Tk and FFmpeg,
+# so end users do NOT need to install anything from this file.
+pyinstaller>=6.0
+tkinterdnd2>=0.4
+Pillow>=10.0
+numpy>=1.24

@@ -1,0 +1,29 @@
+# --- build output / local artifacts (never committed) ---
+/build/
+/dist/
+/*.exe
+/Wallpaper转换器.exe
+/WallpaperConverter.exe
+/config.json
+/转换输出/
+/release/
+*.spec
+
+# --- bundled third-party binary (fetched by tools/fetch_ffmpeg.ps1) ---
+/assets/ffmpeg.exe
+/assets/ffmpeg.zip
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+*.pyd
+.venv/
+venv/
+.pytest_cache/
+
+# --- editors / OS ---
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
