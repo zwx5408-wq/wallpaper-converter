@@ -7,7 +7,8 @@
 
     Requirements:
         Python 3.10+ (with tkinter), PyInstaller, tkinterdnd2
-        assets\ffmpeg.exe, assets\app.ico, assets\app.png
+        assets\app.ico, assets\app.png
+        assets\ffmpeg.exe is fetched automatically (FFmpeg 9 with gfxcapture) when missing.
     Output:
         ..\Wallpaper<converter>.exe   (single file, windowed, icon + version info embedded)
 #>
@@ -19,7 +20,7 @@ Write-Host "[1/3] Checking environment ..." -ForegroundColor Cyan
 $ffmpegExe = Join-Path $ProjectRoot 'assets\ffmpeg.exe'
 if (-not (Test-Path -LiteralPath $ffmpegExe)) {
     Write-Host 'assets\ffmpeg.exe is missing; downloading it with tools\fetch_ffmpeg.ps1 ...' -ForegroundColor Yellow
-    & (Join-Path $PSScriptRoot 'fetch_ffmpeg.ps1')
+    & (Join-Path $PSScriptRoot 'fetch_ffmpeg.ps1') -PythonExe $Python
     if (-not (Test-Path -LiteralPath $ffmpegExe)) { throw 'assets\ffmpeg.exe is missing after download' }
 }
 if (-not (Test-Path (Join-Path $ProjectRoot 'assets\app.ico'))) { throw 'assets\app.ico is missing' }

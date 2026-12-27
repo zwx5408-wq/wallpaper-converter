@@ -86,6 +86,10 @@ class TaskSpec:
     notes: list[str] = field(default_factory=list)
     error: Optional[str] = None
     temp_files: list[str] = field(default_factory=list)
+    # ---- real-time scene rendering (particles / shaders / scripts), requires Wallpaper Engine ----
+    render_folder: Optional[str] = None   # wallpaper folder containing project.json
+    render_kind: str = ""                 # "scene"
+    needs_render: bool = False            # scene relies on runtime rendering instead of embedded video textures
 
 
 def cleanup_temp_files(task: Optional[TaskSpec]) -> None:
@@ -428,6 +432,29 @@ def _collect_sound_refs(scene: Any) -> list[str]:
     return refs
 
 
+def _count_particle_objects(scene: Any) -> int:
+    if not isinstance(scene, dict):
+        return 0
+    n = 0
+    for obj in scene.get("objects") or []:
+        if isinstance(obj, dict) and isinstance(obj.get("particle"), str) and obj.get("particle").strip():
+            n += 1
+    return n
+
+
+def _annotate_scene_render(task: TaskSpec, scene: Any, videos: list[Asset], folder: Optional[Path]) -> None:
+    """Decide whether the scene needs Wallpaper Engine's real-time renderer for video export."""
+    particles = _count_particle_objects(scene)
+    task.render_kind = "scene"
+    if folder is not None and (folder / "project.json").is_file():
+        task.render_folder = str(folder)
+    task.needs_render = (not videos) or particles > 0
+    if particles > 0:
+        task.notes.append(f"检测到 {particles} 个粒子图层：可使用 Wallpaper Engine 实时渲染录制为 MP4")
+    elif not videos:
+        task.notes.append("未发现内嵌视频纹理：可使用 Wallpaper Engine 实时渲染录制为 MP4")
+
+
 # --------------------------------------------------------------------------- #
 # Package / scene analysis
 # --------------------------------------------------------------------------- #
@@ -519,8 +546,6 @@ def analyze_pkg(pkg_path: Path, title: str, project: Optional[dict] = None) -> T
 
         # default-visible variant first, keep original order otherwise
         videos.sort(key=lambda a: 0 if a.default else 1)
-        if not videos:
-            notes.append("未发现内嵌视频纹理：该场景可能由静态贴图、着色器或粒子驱动，本程序仅能提取其中的视频/音频媒体。")
 
         # ---- 2) audio: sounds referenced by scene objects -------------------
         audios: list[Asset] = []
@@ -576,6 +601,7 @@ def analyze_pkg(pkg_path: Path, title: str, project: Optional[dict] = None) -> T
             notes=notes,
             temp_files=tmp_files,
         )
+        _annotate_scene_render(task, scene, videos, pkg_path.parent)
         task.notes.append(
             f"解析完成：{len(videos)} 个视频纹理，{len(audios)} 个音频（包格式 {pkg.magic}，{len(pkg.entries)} 个条目）"
         )
@@ -697,11 +723,10 @@ def analyze_loose_scene(project_dir: Path, scene_file: Path, title: str, project
                             continue
                         used.add(rp)
                         audios.append(Asset("audio", str(p), label=p.stem, origin=fn))
-        if not videos:
-            notes.append("未发现内嵌视频纹理：该场景可能由静态贴图、着色器或粒子驱动，本程序仅能提取其中的视频/音频媒体。")
         task.videos = videos
         task.audios = audios
         task.notes = notes + [f"解析完成：{len(videos)} 个视频纹理，{len(audios)} 个音频（散装工程）"]
+        _annotate_scene_render(task, scene, videos, project_dir)
         task.temp_files = tmp_files
         return task
     except Exception as e:  # noqa: BLE001

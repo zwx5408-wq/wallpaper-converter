@@ -13,6 +13,7 @@ from . import __version__
 from .engine import run_batch
 from .paths import default_output_dir
 from .pkg import expand_input
+from .we_render import RenderOptions, normalize_options
 
 
 def _out(msg: str) -> None:
@@ -39,10 +40,26 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("-o", "--out", "--output", dest="out", default=None, help="输出根目录")
     parser.add_argument("--no-mp4", action="store_true", help="不输出 MP4")
     parser.add_argument("--no-mp3", action="store_true", help="不输出 MP3")
+    parser.add_argument("--render-seconds", type=float, default=10.0,
+                        help="粒子/着色器 Scene 实时渲染录制的时长（秒，2~120，默认 10）")
+    parser.add_argument("--render-fps", type=int, default=60, choices=[30, 60],
+                        help="实时渲染 Scene 的目标帧率（30 或 60，默认 60）")
+    parser.add_argument("--render-res", default="1080p",
+                        help="实时渲染 Scene 的分辨率：1080p / 1440p / 4k（默认 1080p）")
+    parser.add_argument("--no-render", action="store_true",
+                        help="关闭粒子/着色器 Scene 的实时渲染录制（仅提取内嵌视频与音频）")
     parser.add_argument("--report", default=None, help="把 JSON 转换报告写入该文件")
     parser.add_argument("-q", "--quiet", action="store_true", help="不打印实时日志")
     parser.add_argument("--version", action="version", version=f"Wallpaper 转换器 {__version__}")
     args = parser.parse_args(argv)
+
+    try:
+        ropts = normalize_options(RenderOptions(
+            duration=args.render_seconds, fps=args.render_fps,
+            resolution=args.render_res, enabled=not args.no_render,
+        ))
+    except ValueError as e:
+        parser.error(str(e))
 
     outroot = Path(args.out).expanduser() if args.out else default_output_dir()
     expanded: list[str] = []
@@ -66,7 +83,8 @@ def main(argv: list[str] | None = None) -> int:
     want_mp4 = not args.no_mp4
     want_mp3 = not args.no_mp3
     try:
-        report = run_batch(expanded, str(outroot), want_mp4=want_mp4, want_mp3=want_mp3, emit=emit)
+        report = run_batch(expanded, str(outroot), want_mp4=want_mp4, want_mp3=want_mp3, emit=emit,
+                           render_options=ropts)
     except Exception as e:  # noqa: BLE001
         _out(f"错误：{e}")
         if args.report:

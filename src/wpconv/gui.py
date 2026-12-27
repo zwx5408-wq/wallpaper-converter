@@ -22,6 +22,7 @@ from . import __version__
 from .engine import format_size, run_batch
 from .paths import app_dir, asset_dir, default_output_dir
 from .pkg import expand_input, quick_info
+from .we_render import RenderOptions
 
 try:  # native Windows drag & drop (tkdnd)
     from tkinterdnd2 import DND_FILES, TkinterDnD  # type: ignore
@@ -59,9 +60,12 @@ def fnt(size: int, weight: str = "normal") -> tuple:
 
 
 WIN_W = 1100
-WIN_H = 836
+WIN_H = 878
 BODY_PAD = 26
 CONTENT_W = WIN_W - BODY_PAD * 2
+RENDER_FPS_VALUES = ["30 fps", "60 fps"]
+RENDER_RES_VALUES = ["1920×1080", "2560×1440", "3840×2160"]
+RENDER_RES_MAP = {"1920×1080": "1080p", "2560×1440": "1440p", "3840×2160": "4k"}
 
 
 def _hex_to_rgb(c: str) -> tuple[int, int, int]:
@@ -275,6 +279,72 @@ class CheckItem(tk.Canvas):
         self.create_text(26, h / 2 - 0.5, text=self._text, anchor="w", fill=text_col, font=self._font)
 
 
+class CycleSelect(tk.Canvas):
+    """Compact dark drop-down replacement: click to cycle through fixed choices."""
+
+    def __init__(self, master: tk.Misc, values: list[str], var: tk.StringVar, bg: str = CARD,
+                 width: int = 100, height: int = 26, font_spec: Optional[tuple] = None):
+        super().__init__(master, width=width, height=height, bg=bg, highlightthickness=0, bd=0, cursor="hand2")
+        self._values = list(values)
+        self.var = var
+        self._bg = bg
+        self._font = font_spec or fnt(9)
+        self._design_w = width
+        self._design_h = height
+        self._enabled = True
+        self._hover = False
+        self.bind("<Button-1>", self._click)
+        self.bind("<Enter>", self._enter)
+        self.bind("<Leave>", self._leave)
+        self._draw()
+
+    def set_enabled(self, flag: bool) -> None:
+        self._enabled = bool(flag)
+        self._hover = False
+        self.configure(cursor="hand2" if flag else "arrow")
+        self._draw()
+
+    def _enter(self, event=None) -> None:
+        if self._enabled:
+            self._hover = True
+            self._draw()
+
+    def _leave(self, event=None) -> None:
+        self._hover = False
+        self._draw()
+
+    def _click(self, event=None) -> None:
+        if not self._enabled or not self._values:
+            return
+        cur = self.var.get()
+        try:
+            idx = self._values.index(cur)
+        except ValueError:
+            idx = -1
+        self.var.set(self._values[(idx + 1) % len(self._values)])
+        self._draw()
+
+    def _draw(self) -> None:
+        self.delete("all")
+        w = self.winfo_width()
+        h = self.winfo_height()
+        if w <= 1:
+            w = self._design_w
+        if h <= 1:
+            h = self._design_h
+        if not self._enabled:
+            fill, outline, fg = "#0D1628", "#21304C", "#5F6E90"
+        elif self._hover:
+            fill, outline, fg = "#172A4A", "#4A6AA5", TEXT
+        else:
+            fill, outline, fg = "#0A1428", "#2B3E66", TEXT
+        _rr(self, 1, 1, w - 1, h - 1, 6, fill=fill, outline=outline, width=1)
+        self.create_text(10, h / 2 - 0.5, text=self.var.get(), anchor="w", fill=fg, font=self._font)
+        ax, ay = w - 17, h / 2 - 2
+        self.create_line(ax - 4, ay, ax, ay + 4, ax + 4, ay, fill=fg if self._enabled else DIM, width=1.6,
+                         capstyle="round", joinstyle="round")
+
+
 # --------------------------------------------------------------------------- #
 # App
 # --------------------------------------------------------------------------- #
@@ -341,6 +411,21 @@ class WallpaperApp:
         self.want_mp4 = tk.BooleanVar(value=bool(cfg.get("want_mp4", True)))
         self.want_mp3 = tk.BooleanVar(value=bool(cfg.get("want_mp3", True)))
         self.open_after = tk.BooleanVar(value=bool(cfg.get("open_after", True)))
+        fps_cfg = str(cfg.get("render_fps", "60"))
+        if fps_cfg not in ("30", "60"):
+            fps_cfg = "60"
+        res_cfg = str(cfg.get("render_res", "1920×1080"))
+        if res_cfg not in RENDER_RES_MAP:
+            res_cfg = "1920×1080"
+        secs_cfg = str(cfg.get("render_seconds", "10"))
+        try:
+            float(secs_cfg)
+        except ValueError:
+            secs_cfg = "10"
+        self.render_enabled = tk.BooleanVar(value=bool(cfg.get("render_enabled", True)))
+        self.render_seconds_var = tk.StringVar(value=secs_cfg)
+        self.render_fps_var = tk.StringVar(value=f"{fps_cfg} fps")
+        self.render_res_var = tk.StringVar(value=res_cfg)
         self._out_default = out_default
 
         self._build_ui()
@@ -508,6 +593,26 @@ class WallpaperApp:
         self.chk_open = CheckItem(row2, "完成后打开输出文件夹", self.open_after, bg=CARD, font_spec=fnt(10))
         self.chk_open.pack(side="left", padx=(24, 0))
         tk.Label(row2, text="MP4 优先无损提取 · 其他格式自动转 H.264", bg=CARD, fg=DIM, font=fnt(8)).pack(side="right")
+
+        row3 = tk.Frame(opt, bg=CARD)
+        row3.pack(fill="x", padx=18, pady=(0, 11))
+        self.chk_render = CheckItem(row3, "粒子 / 着色器 Scene 实时渲染", self.render_enabled, bg=CARD, font_spec=fnt(10))
+        self.chk_render.pack(side="left")
+        tk.Label(row3, text="时长", bg=CARD, fg="#9DB1D8", font=fnt(9)).pack(side="left", padx=(18, 5))
+        self.spin_seconds = tk.Spinbox(row3, from_=2, to=120, increment=1, textvariable=self.render_seconds_var,
+                                       width=4, justify="center", bg="#0A1428", fg=TEXT, insertbackground=ACCENT,
+                                       buttonbackground="#17233F", relief="flat", highlightthickness=1,
+                                       highlightbackground="#2B3E66", highlightcolor=ACCENT, font=fnt(9),
+                                       disabledbackground="#0A1428", disabledforeground="#8091B5")
+        self.spin_seconds.pack(side="left", ipady=3)
+        tk.Label(row3, text="秒", bg=CARD, fg="#9DB1D8", font=fnt(9)).pack(side="left", padx=(4, 0))
+        tk.Label(row3, text="帧率", bg=CARD, fg="#9DB1D8", font=fnt(9)).pack(side="left", padx=(14, 5))
+        self.sel_fps = CycleSelect(row3, RENDER_FPS_VALUES, self.render_fps_var, bg=CARD, width=78)
+        self.sel_fps.pack(side="left")
+        tk.Label(row3, text="分辨率", bg=CARD, fg="#9DB1D8", font=fnt(9)).pack(side="left", padx=(14, 5))
+        self.sel_res = CycleSelect(row3, RENDER_RES_VALUES, self.render_res_var, bg=CARD, width=112)
+        self.sel_res.pack(side="left")
+        tk.Label(row3, text="实时渲染需本机装有 Wallpaper Engine", bg=CARD, fg=DIM, font=fnt(8)).pack(side="right")
 
     def _build_action(self, body: tk.Frame) -> None:
         action = tk.Frame(body, bg=BG)
@@ -685,7 +790,7 @@ class WallpaperApp:
     # ---------------------------------------------------------------- logging
     def _logging_init(self) -> None:
         self.append_log(f"欢迎使用 Wallpaper 转换器 v{__version__} · 内置 FFmpeg 内核", "dim")
-        self.append_log("支持：Scene 场景包 / Video 壁纸 / Web 媒体 / .tex 内嵌视频 / 常见视频与音频文件", "dim")
+        self.append_log("支持：Scene 场景包（视频纹理提取 + 粒子/着色器实时渲染）/ Video 壁纸 / Web 媒体 / .tex / 常见视频与音频", "dim")
 
     def append_log(self, text: str, tag: Optional[str] = None) -> None:
         stamp = datetime.now().strftime("%H:%M:%S")
@@ -736,6 +841,10 @@ class WallpaperApp:
             "want_mp4": bool(self.want_mp4.get()),
             "want_mp3": bool(self.want_mp3.get()),
             "open_after": bool(self.open_after.get()),
+            "render_enabled": bool(self.render_enabled.get()),
+            "render_seconds": self.render_seconds_var.get().strip(),
+            "render_fps": self.render_fps_var.get().split()[0],
+            "render_res": self.render_res_var.get(),
         }
         for p in _config_candidates():
             try:
@@ -875,6 +984,10 @@ class WallpaperApp:
         self.chk_mp4.set_enabled(not running)
         self.chk_mp3.set_enabled(not running)
         self.chk_open.set_enabled(not running)
+        self.chk_render.set_enabled(not running)
+        self.spin_seconds.config(state="disabled" if running else "normal")
+        self.sel_fps.set_enabled(not running)
+        self.sel_res.set_enabled(not running)
         self.clear_label.config(cursor="arrow" if running else "hand2", fg=DIM if running else MUTED)
         for it in self.items:
             rem = it.get("remove_label")
@@ -895,6 +1008,20 @@ class WallpaperApp:
         if not want_mp4 and not want_mp3:
             messagebox.showwarning("请选择输出格式", "至少要勾选 MP4 视频或 MP3 音频其中一项。", parent=self.root)
             return
+        try:
+            render_seconds = float(self.render_seconds_var.get().strip())
+            if not (2.0 <= render_seconds <= 120.0):
+                raise ValueError
+        except ValueError:
+            messagebox.showwarning("渲染时长无效", "实时渲染时长请输入 2 ~ 120 之间的秒数。", parent=self.root)
+            return
+        try:
+            render_fps = int(self.render_fps_var.get().split()[0])
+        except (ValueError, IndexError):
+            render_fps = 60
+        render_res = RENDER_RES_MAP.get(self.render_res_var.get(), "1080p")
+        render_options = RenderOptions(duration=render_seconds, fps=render_fps, resolution=render_res,
+                                       enabled=bool(self.render_enabled.get()))
         out_str = self.out_var.get().strip().strip('"')
         if not out_str:
             messagebox.showwarning("请选择输出目录", "请填写或浏览选择一个输出文件夹。", parent=self.root)
@@ -940,7 +1067,8 @@ class WallpaperApp:
             report = None
             try:
                 report = run_batch([self.items[i]["path"] for i in mapping], str(outroot),
-                                   want_mp4=want_mp4, want_mp3=want_mp3, emit=emit, cancel_event=self.cancel_event)
+                                   want_mp4=want_mp4, want_mp3=want_mp3, emit=emit, cancel_event=self.cancel_event,
+                                   render_options=render_options)
             except Exception as e:  # noqa: BLE001
                 self.ui_queue.put(("fatal", {"error": str(e)}))
             finally:
@@ -1012,7 +1140,8 @@ class WallpaperApp:
                 self.set_status(f"完成，但有 {s['failed']} 项失败 · 成功 {s['success']} 项，请查看日志", DANGER)
                 self.set_progress(1.0, DANGER)
             elif s["success"] > 0:
-                self.set_status(f"全部完成 · 成功 {s['success']} 项，生成 {s['mp4']} 个 MP4、{s['mp3']} 个 MP3", SUCCESS)
+                extra = f"（{s['rendered']} 个实时渲染）" if s.get("rendered") else ""
+                self.set_status(f"全部完成 · 成功 {s['success']} 项，生成 {s['mp4']} 个 MP4{extra}、{s['mp3']} 个 MP3", SUCCESS)
                 self.set_progress(1.0, SUCCESS)
             else:
                 self.set_status("处理完成，但没有生成文件 · 请查看日志", WARN)

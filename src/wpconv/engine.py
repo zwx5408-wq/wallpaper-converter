@@ -15,6 +15,9 @@ from typing import Any, Callable, Optional
 from . import __version__
 from .paths import find_ffmpeg
 from .pkg import Asset, TaskSpec, analyze_input, cleanup_temp_files
+from . import we_render
+from .we_render import (RESOLUTIONS, RenderError, RenderOptions, RenderCancelled,
+                        find_wallpaper_engine, has_gfxcapture, normalize_options)
 
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
@@ -45,6 +48,7 @@ class OutputFile:
     source: str = ""
     note: str = ""
     lossless_video: Optional[bool] = None
+    rendered: bool = False
 
 
 @dataclass
@@ -319,7 +323,8 @@ def _audio_extract_args(src: str, out: Path, acodec: Optional[str], copy_mp3_if_
 def convert_task(task: TaskSpec, outroot: Path, want_mp4: bool, want_mp3: bool,
                  cancel_event: Optional[threading.Event],
                  log: Callable[[str], None],
-                 progress_cb: Callable[[float, str], None]) -> TaskResult:
+                 progress_cb: Callable[[float, str], None],
+                 render_options: Optional[RenderOptions] = None) -> TaskResult:
     title = task.title or Path(task.input_path).stem or "壁纸"
     title_safe = sanitize_name(title, 60, "壁纸")
     result = TaskResult(input_path=task.input_path, kind=task.kind, title=title, status="skipped")
@@ -331,33 +336,66 @@ def convert_task(task: TaskSpec, outroot: Path, want_mp4: bool, want_mp3: bool,
         return result
 
     ffmpeg = find_ffmpeg()
-    used_stems: set[str] = set()
+    ropts = normalize_options(render_options)
+    used_video: set[str] = set()
+    used_audio: set[str] = set()
+    render_plan: Optional[dict[str, Any]] = None
+
+    # ---- decide whether this Scene needs Wallpaper Engine's real-time renderer ----
+    want_render = bool(task.needs_render and task.render_kind == "scene" and want_mp4 and ropts.enabled)
+    if want_render:
+        reason = ""
+        folder = task.render_folder
+        if not folder or not (Path(folder) / "project.json").is_file():
+            reason = "没有可作为 Wallpaper Engine 工程打开的 project.json"
+        elif not has_gfxcapture(ffmpeg):
+            reason = "当前 FFmpeg 缺少 gfxcapture 录屏滤镜（需要 FFmpeg 8.0 或更新版本）"
+        else:
+            try:
+                find_wallpaper_engine(folder)
+            except RenderError as e:
+                reason = str(e)
+        if not reason:
+            stem = _unique_stem(title_safe, used_video)
+            render_plan = {"type": "render", "info": {"stem": stem, "folder": str(folder)}}
+            W, H = RESOLUTIONS[ropts.resolution]
+            log(f"  · 实时渲染模式：{W}×{H} @ {ropts.fps} fps · {ropts.duration:g} 秒"
+                f"（Wallpaper Engine 现场渲染粒子 / 着色器 / 脚本）")
+            if task.videos:
+                log(f"  · 场景同时含 {len(task.videos)} 个内嵌视频纹理；为保留粒子等实时图层，本次采用完整实时渲染录制")
+        elif task.videos:
+            log(f"  · 实时渲染暂不可用（{reason}），改用内嵌视频纹理提取")
+        else:
+            raise ConversionError(f"该 Scene 壁纸由粒子 / 着色器实时渲染，需要 Wallpaper Engine 与带 gfxcapture 的 FFmpeg：{reason}")
 
     # ---- plan video names / probes ----------------------------------------
     video_infos: list[dict[str, Any]] = []
-    for idx, asset in enumerate(task.videos):
-        if len(task.videos) == 1:
-            base = title_safe
-        else:
-            lab = sanitize_name(asset.label or f"视频{idx + 1}", 24, "")
-            base = f"{title_safe}_{lab}" if lab else f"{title_safe}_{idx + 1}"
-            if asset.default is True:
-                base += "（默认）"
-        stem = _unique_stem(base, used_stems)
-        pr = probe_media(ffmpeg, asset.path)
-        if not pr.vcodec:
-            raise ConversionError(f"素材“{asset.label or Path(asset.path).name}”中没有视频流")
-        audible = False
-        if pr.acodec:
-            audible = not audio_is_silent(ffmpeg, asset.path)
-        video_infos.append({"asset": asset, "stem": stem, "probe": pr, "audible": audible})
-        dur = f"{pr.duration:.2f}s" if pr.duration else "时长未知"
-        res = f"{pr.width}×{pr.height}" if pr.width else "分辨率未知"
-        fps = f" · {pr.fps:g} fps" if pr.fps else ""
-        ainfo = ""
-        if pr.acodec:
-            ainfo = " · 音频 " + (pr.acodec + ("（静音，已忽略）" if not audible else "（有声）"))
-        log(f"  · 视频[{asset.label or stem}] {res}{fps} · {pr.vcodec} · {dur}{ainfo}")
+    if render_plan is None:
+        for idx, asset in enumerate(task.videos):
+            if len(task.videos) == 1:
+                base = title_safe
+            else:
+                lab = sanitize_name(asset.label or f"视频{idx + 1}", 24, "")
+                base = f"{title_safe}_{lab}" if lab else f"{title_safe}_{idx + 1}"
+                if asset.default is True:
+                    base += "（默认）"
+            stem = _unique_stem(base, used_video)
+            pr = probe_media(ffmpeg, asset.path)
+            if not pr.vcodec:
+                raise ConversionError(f"素材“{asset.label or Path(asset.path).name}”中没有视频流")
+            audible = False
+            if pr.acodec:
+                audible = not audio_is_silent(ffmpeg, asset.path)
+            if want_mp3 and audible:
+                _unique_stem(stem, used_audio)  # reserve the MP3 stem derived from this video
+            video_infos.append({"asset": asset, "stem": stem, "probe": pr, "audible": audible})
+            dur = f"{pr.duration:.2f}s" if pr.duration else "时长未知"
+            res = f"{pr.width}×{pr.height}" if pr.width else "分辨率未知"
+            fps = f" · {pr.fps:g} fps" if pr.fps else ""
+            ainfo = ""
+            if pr.acodec:
+                ainfo = " · 音频 " + (pr.acodec + ("（静音，已忽略）" if not audible else "（有声）"))
+            log(f"  · 视频[{asset.label or stem}] {res}{fps} · {pr.vcodec} · {dur}{ainfo}")
 
     # ---- plan standalone audio names / probes ------------------------------
     audio_infos: list[dict[str, Any]] = []
@@ -367,7 +405,7 @@ def convert_task(task: TaskSpec, outroot: Path, want_mp4: bool, want_mp3: bool,
         else:
             lab = sanitize_name(asset.label or f"音频{idx + 1}", 24, "")
             base = f"{title_safe}_{lab}"
-        stem = _unique_stem(base, used_stems)
+        stem = _unique_stem(base, used_audio)
         pr = None
         if want_mp3:
             pr = probe_media(ffmpeg, asset.path)
@@ -379,11 +417,14 @@ def convert_task(task: TaskSpec, outroot: Path, want_mp4: bool, want_mp3: bool,
 
     # ---- build ordered job list -------------------------------------------
     jobs: list[dict[str, Any]] = []
-    for vi in video_infos:
-        if want_mp4:
-            jobs.append({"type": "video", "info": vi})
-        if want_mp3 and vi["audible"]:
-            jobs.append({"type": "audio_from_video", "info": vi})
+    if render_plan is not None:
+        jobs.append(render_plan)
+    else:
+        for vi in video_infos:
+            if want_mp4:
+                jobs.append({"type": "video", "info": vi})
+            if want_mp3 and vi["audible"]:
+                jobs.append({"type": "audio_from_video", "info": vi})
     if want_mp3:
         for ai in audio_infos:
             jobs.append({"type": "audio", "info": ai})
@@ -392,6 +433,10 @@ def convert_task(task: TaskSpec, outroot: Path, want_mp4: bool, want_mp3: bool,
         reasons: list[str] = []
         if not want_mp4 and not want_mp3:
             reasons.append("未勾选任何输出格式")
+        elif task.needs_render and not want_mp4 and not task.audios:
+            reasons.append("该 Scene 壁纸的动画由实时渲染驱动，只输出 MP3 时没有可提取的音频")
+        elif task.needs_render and want_mp4 and not ropts.enabled and not task.videos and not task.audios:
+            reasons.append("该 Scene 壁纸需要实时渲染录制；当前已关闭实时渲染，且场景没有可提取的音频")
         elif task.videos and not task.audios and want_mp3 and not want_mp4:
             reasons.append("所选视频的音轨为静音或不含音频，没有可提取的 MP3")
         elif task.audios and not task.videos and want_mp4 and not want_mp3:
@@ -418,6 +463,54 @@ def convert_task(task: TaskSpec, outroot: Path, want_mp4: bool, want_mp3: bool,
             raise CancelledError()
         jtype = job["type"]
         info = job["info"]
+        if jtype == "render":
+            stem = info["stem"]
+            out_path = dest_dir / f"{stem}.mp4"
+            if task.output_mode == "flat":
+                out_path = _unique_file_path(out_path)
+
+            def on_render_prog(frac: float, desc: str, _i: int = i, _name: str = out_path.name) -> None:
+                progress_cb((_i + max(0.0, min(1.0, frac))) / total_jobs, _name)
+
+            progress_cb(i / total_jobs, out_path.name)
+            try:
+                meta = we_render.render_scene(info["folder"], str(out_path), ropts, ffmpeg, run_ffmpeg,
+                                              cancel_event, log, on_render_prog)
+                if not out_path.exists() or out_path.stat().st_size == 0:
+                    raise ConversionError("实时渲染完成但没有生成输出文件")
+                size = out_path.stat().st_size
+                note = (f"Wallpaper Engine 实时渲染录制（{meta['width']}×{meta['height']} @ {meta['fps']} fps，"
+                        f"{meta['duration']:g} 秒，{meta['encoder_label']}）")
+                if meta.get("onscreen_fallback"):
+                    note += "；离屏渲染受限，录制期间临时使用了屏幕左上角窗口"
+                result.outputs.append(OutputFile(kind="mp4", path=str(out_path), size=size,
+                                                 source=info["folder"], note=note, lossless_video=False,
+                                                 rendered=True))
+                log(f"    ✓ {out_path.name}（{note}，{format_size(size)}）")
+            except RenderCancelled:
+                try:
+                    if out_path.exists():
+                        out_path.unlink()
+                except OSError:
+                    pass
+                raise CancelledError() from None
+            except CancelledError:
+                try:
+                    if out_path.exists():
+                        out_path.unlink()
+                except OSError:
+                    pass
+                raise
+            except Exception as e:  # noqa: BLE001
+                try:
+                    if out_path.exists():
+                        out_path.unlink()
+                except OSError:
+                    pass
+                errors.append(f"{out_path.name}: {e}")
+                log(f"    ✗ {out_path.name}：{e}")
+            progress_cb((i + 1) / total_jobs, out_path.name)
+            continue
         asset: Asset = info["asset"]
         stem = info["stem"]
         pr: Probe = info["probe"]
@@ -491,11 +584,13 @@ Emit = Optional[Callable[[str, dict], None]]
 
 
 def run_batch(inputs: list[str], output_dir: str, want_mp4: bool = True, want_mp3: bool = True,
-              emit: Emit = None, cancel_event: Optional[threading.Event] = None) -> dict[str, Any]:
+              emit: Emit = None, cancel_event: Optional[threading.Event] = None,
+              render_options: Optional[RenderOptions] = None) -> dict[str, Any]:
     """Convert all inputs sequentially. Returns a JSON-serialisable summary dict."""
     outroot = Path(output_dir).expanduser()
     outroot.mkdir(parents=True, exist_ok=True)
     ffmpeg = find_ffmpeg()
+    ropts = normalize_options(render_options)
     total = max(1, len(inputs))
     logs: list[str] = []
     results: list[TaskResult] = []
@@ -516,6 +611,11 @@ def run_batch(inputs: list[str], output_dir: str, want_mp4: bool = True, want_mp
     log(f"Wallpaper 转换器 v{__version__} · 开始处理 {len(inputs)} 项")
     log(f"输出目录：{outroot}")
     log(f"输出格式：{'MP4' if want_mp4 else ''}{' + ' if want_mp4 and want_mp3 else ''}{'MP3' if want_mp3 else ''}")
+    if ropts.enabled:
+        log(f"实时渲染设置：{ropts.resolution} @ {ropts.fps} fps · {ropts.duration:g} 秒"
+            f"（仅用于粒子 / 着色器 Scene；需要本机 Wallpaper Engine）")
+    else:
+        log("实时渲染：已关闭（Scene 仅提取内嵌视频纹理与音频）")
 
     for idx, inp in enumerate(inputs):
         if cancel_event is not None and cancel_event.is_set():
@@ -540,7 +640,8 @@ def run_batch(inputs: list[str], output_dir: str, want_mp4: bool = True, want_mp
                     emit_ev("item", {"index": _idx, "state": "working",
                                      "text": f"转换中 {int(max(0.0, min(1.0, frac)) * 100)}%",
                                      "sub": desc})
-                res = convert_task(task, outroot, want_mp4, want_mp3, cancel_event, log, item_cb)
+                res = convert_task(task, outroot, want_mp4, want_mp3, cancel_event, log, item_cb,
+                                   render_options=ropts)
         except CancelledError:
             cancelled = True
             res = TaskResult(input_path=str(inp), kind=(task.kind if task else "unknown"),
@@ -590,10 +691,13 @@ def run_batch(inputs: list[str], output_dir: str, want_mp4: bool = True, want_mp
 
     counts = {"success": 0, "failed": 0, "skipped": 0, "cancelled": 0}
     files = {"mp4": 0, "mp3": 0}
+    rendered = 0
     for r in results:
         counts[r.status] = counts.get(r.status, 0) + 1
         for o in r.outputs:
             files[o.kind] = files.get(o.kind, 0) + 1
+            if o.rendered:
+                rendered += 1
     if cancelled:
         counts["cancelled"] += max(0, len(inputs) - len(results))
     summary = {
@@ -604,6 +708,7 @@ def run_batch(inputs: list[str], output_dir: str, want_mp4: bool = True, want_mp
         "cancelled": counts["cancelled"],
         "mp4": files.get("mp4", 0),
         "mp3": files.get("mp3", 0),
+        "rendered": rendered,
         "output_dir": str(outroot),
         "cancelled": cancelled,
     }
@@ -633,4 +738,5 @@ def run_batch(inputs: list[str], output_dir: str, want_mp4: bool = True, want_mp
         "logs": logs,
         "ffmpeg": ffmpeg,
         "output_dir": str(outroot),
+        "render_options": asdict(ropts),
     }

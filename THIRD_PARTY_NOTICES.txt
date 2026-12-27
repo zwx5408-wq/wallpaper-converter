@@ -5,29 +5,41 @@ This application is a local desktop wrapper built with Python.  The single-file
 executable bundles the following third-party components:
 
 1. FFmpeg (assets/ffmpeg.exe)
-   - Version string: ffmpeg version 2022-10-30-git-ed5a438f05-essentials_build-www.gyan.dev
+   - Version string: ffmpeg version 9.0.2-essentials_build-www.gyan.dev
+   - Binary obtained unmodified from the imageio-ffmpeg 0.8.2 wheel on PyPI
+     (imageio_ffmpeg/binaries/ffmpeg-win-x86_64-v9.0.2.exe).
+   - imageio-ffmpeg: https://github.com/imageio/imageio-ffmpeg (BSD-2-Clause)
    - Build source: https://www.gyan.dev/ffmpeg/builds/
    - Upstream project: https://ffmpeg.org/  (source: https://github.com/FFmpeg/FFmpeg)
    - Build configuration includes --enable-gpl --enable-version3 and statically
-     links libx264, libmp3lame, libvpx, libvorbis, libaom, libx265 and other
-     libraries enabled in the gyan.dev "essentials" build.
+     links libx264, libx265, libmp3lame, libvpx, libvorbis, libaom and other
+     libraries enabled in the gyan.dev "essentials" build (including the Windows
+     Graphics Capture "gfxcapture" filter and hardware encoders).
    - License: GNU General Public License v3 (GPLv3) for this build.
      License text: https://www.gnu.org/licenses/gpl-3.0.txt
    - FFmpeg is used as a separate executable invoked through subprocess; the
      binary is redistributed unmodified inside this package.
 
-2. Python / Tcl/Tk
+2. wp2video — Wallpaper Engine real-time recording technique (MIT License)
+   - https://github.com/easilo/wp2video
+   - Copyright (c) 2026 Henry Zou
+   - src/wpconv/we_render.py adapts its Wallpaper Engine window automation
+     (openWallpaper -playInWindow / closeWallpaper), Windows Graphics Capture
+     recording pipeline, FPS measurement and hardware-encoder selection.
+   - Full MIT license text: LICENSES/MIT-wp2video.txt
+
+3. Python / Tcl/Tk
    - Python: https://www.python.org/ (PSF License)
    - Tcl/Tk 8.6 (bundled with Python): BSD-style license
 
-3. tkinterdnd2 / tkdnd (native Windows drag & drop)
+4. tkinterdnd2 / tkdnd (native Windows drag & drop)
    - https://github.com/Eliav2/tkinterdnd2
    - tkdnd: https://github.com/petasis/tkdnd (Tcl/Tk license)
 
-4. PyInstaller bootloader (single-file packaging runtime)
+5. PyInstaller bootloader (single-file packaging runtime)
    - https://pyinstaller.org/ (GPLv2 with PyInstaller exception for bootloader)
 
-5. Application icon and UI artwork
+6. Application icon and UI artwork
    - Generated procedurally for this project (tools/make_icon.py); no third-party
      artwork is included.
 
